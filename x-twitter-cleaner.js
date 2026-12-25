@@ -32,6 +32,27 @@
     const singular = isRepliesTab ? 'reply' : 'post';
     window.STOP_CLEANER = false;
 
+    // Intercept fetch once to catch 429 rate limits on delete/unretweet mutations
+    if (!window.__xCleanerFetchHooked) {
+        window.__xCleanerFetchHooked = true;
+        window.__xCleanerRateLimitUntil = 0;
+        window.__xCleanerLastDeleteStatus = 200;
+        const origFetch = window.fetch;
+        window.fetch = async function (...args) {
+            const res = await origFetch.apply(this, args);
+            const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+            if (url.includes('deleteTweetMutation') || url.includes('DeleteTweet') || url.includes('DeleteRetweet')) {
+                window.__xCleanerLastDeleteStatus = res.status;
+                if (res.status === 429) {
+                    const resetSec = Number(res.headers.get('x-rate-limit-reset'));
+                    const waitMs = resetSec ? Math.max((resetSec * 1000) - Date.now() + 5000, 120000) : 0;
+                    window.__xCleanerRateLimitUntil = waitMs ? Date.now() + waitMs : -1;
+                }
+            }
+            return res;
+        };
+    }
+
     const sleep = (min, max) => {
         const ms = max ? Math.floor(Math.random() * (max - min + 1)) + min : min;
         return new Promise(r => setTimeout(r, ms));
@@ -54,9 +75,10 @@
 
     let totalDeleted = 0;
     let emptyScans = 0;
+    let consecutive429 = 0;
     const MAX_EMPTY_SCANS = 8;
 
-    console.log(`🛡️ [X.com Cleaner] Starting for @${myHandle} (${label}) on new X DOM...`);
+    console.log(`🛡️ [X.com Cleaner] Starting for @${myHandle} (${label}) with 429 auto-backoff...`);
 
     while (!window.STOP_CLEANER) {
         const root = document.querySelector('main') || document;
@@ -67,7 +89,6 @@
         let action = null;
 
         for (const article of articles) {
-            // Find the main post author link (/handle)
             const profileLinks = Array.from(article.querySelectorAll('a[href^="/"]'))
                 .map(a => (a.getAttribute('href') || '').toLowerCase())
                 .filter(href => /^\/[a-z0-9_]+$/.test(href));
@@ -122,6 +143,9 @@
         }
 
         emptyScans = 0;
+        window.__xCleanerLastDeleteStatus = 200;
+        window.__xCleanerRateLimitUntil = 0;
+
         try {
             action.article.scrollIntoView({ behavior: 'instant', block: 'center' });
             await sleep(300, 500);
@@ -129,21 +153,17 @@
 
             if (action.type === 'unrepost') {
                 const undoBtn = await waitFor(() =>
-                    Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="dialog"] button')).find(el => {
-                        const t = (el.innerText || '').trim().toLowerCase();
-                        return t.includes('undo repost');
-                    })
+                    Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="dialog"] button')).find(el =>
+                        (el.innerText || '').trim().toLowerCase().includes('undo repost')
+                    )
                 );
-                if (undoBtn) {
-                    undoBtn.click();
-                    action.article.dataset.cleanerDone = 'true';
-                    totalDeleted++;
-                    console.log(`🔁 [X.com Cleaner] Un-reposted #${totalDeleted}`);
-                } else {
-                    action.article.dataset.cleanerDone = 'true';
-                    totalDeleted++;
-                    console.log(`🔁 [X.com Cleaner] Un-reposted (direct toggle) #${totalDeleted}`);
-                }
+                if (undoBtn) undoBtn.click();
+                await sleep(1000);
+                if (window.__xCleanerLastDeleteStatus === 429) throw new Error('RATE_LIMITED');
+                action.article.dataset.cleanerDone = 'true';
+                totalDeleted++;
+                consecutive429 = 0;
+                console.log(`🔁 [X.com Cleaner] Un-reposted #${totalDeleted}`);
             } else {
                 const deleteOption = await waitFor(() =>
                     Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="menu"] [role="button"]')).find(el => {
@@ -153,9 +173,6 @@
                 );
 
                 if (!deleteOption) {
-                    console.warn('⚠️ [X.com Cleaner] No Delete option in menu; skipping.', {
-                        menuTexts: Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button')).map(e => e.innerText.trim())
-                    });
                     action.article.dataset.cleanerDone = 'true';
                     await dismissOpenMenu();
                     continue;
@@ -168,27 +185,45 @@
                     )
                 );
 
-                if (confirmBtn) {
-                    confirmBtn.click();
-                    action.article.dataset.cleanerDone = 'true';
-                    totalDeleted++;
-                    console.log(`🗑️ [X.com Cleaner] Deleted ${singular} #${totalDeleted}`);
-                } else {
-                    console.warn('⚠️ [X.com Cleaner] Confirm button not found.');
-                    action.article.dataset.cleanerDone = 'true';
+                if (!confirmBtn) {
                     await dismissOpenMenu();
+                    continue;
                 }
+
+                confirmBtn.click();
+                await sleep(1200); // wait for GraphQL response
+
+                if (window.__xCleanerLastDeleteStatus === 429) {
+                    throw new Error('RATE_LIMITED');
+                }
+
+                action.article.dataset.cleanerDone = 'true';
+                totalDeleted++;
+                consecutive429 = 0;
+                console.log(`🗑️ [X.com Cleaner] Deleted ${singular} #${totalDeleted}`);
             }
 
-            await sleep(2500, 4000);
+            await sleep(4000, 6500);
             if (totalDeleted > 0 && totalDeleted % 15 === 0) {
-                console.log('☕ [X.com Cleaner] 12s safety breather...');
-                await sleep(10000, 14000);
+                console.log('☕ [X.com Cleaner] 30s breather...');
+                await sleep(28000, 34000);
             }
         } catch (err) {
-            console.warn('⚠️ [X.com Cleaner] Error:', err);
             await dismissOpenMenu();
-            await sleep(1000, 1800);
+            if (err.message === 'RATE_LIMITED') {
+                consecutive429++;
+                const backoffSteps = [120000, 300000, 900000]; // 2m, 5m, 15m
+                const headerWait = window.__xCleanerRateLimitUntil > Date.now()
+                    ? window.__xCleanerRateLimitUntil - Date.now()
+                    : 0;
+                const waitMs = headerWait || backoffSteps[Math.min(consecutive429 - 1, backoffSteps.length - 1)];
+                const mins = (waitMs / 60000).toFixed(1);
+                console.warn(`⏳ [X.com Cleaner] 429 Rate limit hit (#${consecutive429}). Pausing ${mins} min before retrying...`);
+                await sleep(waitMs);
+            } else {
+                console.warn('⚠️ [X.com Cleaner] Error:', err);
+                await sleep(1500, 2500);
+            }
         }
     }
 })();

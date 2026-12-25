@@ -32,7 +32,6 @@
     const singular = isRepliesTab ? 'reply' : 'post';
     window.STOP_CLEANER = false;
 
-    // Intercept fetch once to catch 429 rate limits on delete/unretweet mutations
     if (!window.__xCleanerFetchHooked) {
         window.__xCleanerFetchHooked = true;
         window.__xCleanerRateLimitUntil = 0;
@@ -76,9 +75,10 @@
     let totalDeleted = 0;
     let emptyScans = 0;
     let consecutive429 = 0;
-    const MAX_EMPTY_SCANS = 8;
+    let lastScrollHeight = 0;
+    const MAX_EMPTY_SCANS = 20;
 
-    console.log(`🛡️ [X.com Cleaner] Starting for @${myHandle} (${label}) with 429 auto-backoff...`);
+    console.log(`🛡️ [X.com Cleaner] Starting for @${myHandle} (${label})...`);
 
     while (!window.STOP_CLEANER) {
         const root = document.querySelector('main') || document;
@@ -115,25 +115,31 @@
 
         if (!action) {
             emptyScans++;
-            console.log(`⏳ [X.com Cleaner] Scrolling... (${emptyScans}/${MAX_EMPTY_SCANS})`);
+            console.log(`⏳ [X.com Cleaner] Loading older ${label}... (${emptyScans}/${MAX_EMPTY_SCANS})`);
             await dismissOpenMenu();
 
-            const expandBtns = Array.from(root.querySelectorAll('button')).filter(b => {
+            const expandBtns = Array.from(root.querySelectorAll('button, [role="button"]')).filter(b => {
                 const t = (b.innerText || '').trim().toLowerCase();
-                return t === 'show more' || t.includes('show additional') || t.includes('show replies') || t === 'retry';
+                return t === 'show more' || t.includes('show additional') || t.includes('show replies') || t === 'retry' || t.includes('load more');
             });
             for (const btn of expandBtns) {
                 if (btn.offsetParent !== null) {
                     btn.click();
-                    await sleep(900, 1400);
+                    await sleep(1000, 1500);
                 }
             }
 
-            for (let i = 0; i < 3; i++) {
-                window.scrollBy({ top: 750, behavior: 'smooth' });
-                await sleep(400, 600);
+            const prevH = document.documentElement.scrollHeight;
+            // If stuck at same height, nudge up to re-trigger X's IntersectionObserver
+            if (prevH === lastScrollHeight) {
+                window.scrollBy({ top: -600, behavior: 'instant' });
+                await sleep(350, 500);
             }
-            await sleep(1800, 2600);
+            lastScrollHeight = prevH;
+
+            window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+            window.dispatchEvent(new Event('scroll'));
+            await sleep(2500, 3500);
 
             if (emptyScans >= MAX_EMPTY_SCANS) {
                 console.log(`🎉 [X.com Cleaner] Done. Total removed: ${totalDeleted}`);
@@ -191,7 +197,7 @@
                 }
 
                 confirmBtn.click();
-                await sleep(1200); // wait for GraphQL response
+                await sleep(1200);
 
                 if (window.__xCleanerLastDeleteStatus === 429) {
                     throw new Error('RATE_LIMITED');
@@ -212,13 +218,12 @@
             await dismissOpenMenu();
             if (err.message === 'RATE_LIMITED') {
                 consecutive429++;
-                const backoffSteps = [120000, 300000, 900000]; // 2m, 5m, 15m
+                const backoffSteps = [120000, 300000, 900000];
                 const headerWait = window.__xCleanerRateLimitUntil > Date.now()
                     ? window.__xCleanerRateLimitUntil - Date.now()
                     : 0;
                 const waitMs = headerWait || backoffSteps[Math.min(consecutive429 - 1, backoffSteps.length - 1)];
-                const mins = (waitMs / 60000).toFixed(1);
-                console.warn(`⏳ [X.com Cleaner] 429 Rate limit hit (#${consecutive429}). Pausing ${mins} min before retrying...`);
+                console.warn(`⏳ [X.com Cleaner] 429 Rate limit (#${consecutive429}). Pausing ${(waitMs / 60000).toFixed(1)} min...`);
                 await sleep(waitMs);
             } else {
                 console.warn('⚠️ [X.com Cleaner] Error:', err);

@@ -20,179 +20,175 @@
  */
 
 (async function deleteXContent() {
+    const DELETE_REPOSTS = true;
     const myHandle = window.location.pathname.split('/')[1]?.toLowerCase().replace('@', '');
-    const isRepliesTab = window.location.pathname.toLowerCase().includes('/with_replies');
-    const contentType = isRepliesTab ? 'reply' : 'post';
+    if (!myHandle || ['home', 'explore', 'notifications', 'messages', 'i', 'search'].includes(myHandle)) {
+        console.error('❌ [X.com Cleaner] Open your profile page (x.com/YOUR_USERNAME) first.');
+        return;
+    }
 
-    console.log(`🛡️ [X.com Cleaner] Starting safe ${contentType}s deletion...`);
-    console.log(`👤 [X.com Cleaner] Target handle: @${myHandle} (Active Mode: ${contentType.toUpperCase()}S)`);
+    const isRepliesTab = window.location.pathname.toLowerCase().includes('/with_replies');
+    const label = isRepliesTab ? 'replies' : 'posts';
+    const singular = isRepliesTab ? 'reply' : 'post';
     window.STOP_CLEANER = false;
 
     const sleep = (min, max) => {
-        if (!max) return new Promise(resolve => setTimeout(resolve, min));
-        const ms = Math.floor(Math.random() * (max - min + 1)) + min;
-        return new Promise(resolve => setTimeout(resolve, ms));
+        const ms = max ? Math.floor(Math.random() * (max - min + 1)) + min : min;
+        return new Promise(r => setTimeout(r, ms));
     };
 
-    /**
-     * Reliably dismisses any open dropdown menu on X
-     */
-    async function dismissOpenMenu() {
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
-        document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
-        const mask = document.querySelector('[data-testid="mask"]');
-        if (mask && mask.offsetParent !== null) {
-            mask.click();
+    const waitFor = async (fn, timeout = 3500) => {
+        const start = Date.now();
+        while (Date.now() - start < timeout) {
+            const res = fn();
+            if (res) return res;
+            await sleep(100);
         }
-        document.body.click();
-        await sleep(300, 500);
+        return null;
+    };
+
+    async function dismissOpenMenu() {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+        await sleep(250, 400);
     }
 
     let totalDeleted = 0;
     let emptyScans = 0;
-    const MAX_EMPTY_SCANS = 8; // Patient scroll attempts before concluding
+    const MAX_EMPTY_SCANS = 8;
 
-    /**
-     * Smoothly advances X's virtual feed
-     */
-    async function advanceFeed() {
-        await dismissOpenMenu();
+    console.log(`🛡️ [X.com Cleaner] Starting for @${myHandle} (${label}) on new X DOM...`);
 
-        // Check for X's "Show more", "Show replies", or "Retry" buttons
-        const expandButtons = Array.from(document.querySelectorAll('button, div[role="button"]'))
-            .filter(b => {
-                const text = (b.innerText || '').toLowerCase();
-                return text.includes("show more") || 
-                       text.includes("show additional") || 
-                       text.includes("show replies") || 
-                       text.includes("retry") ||
-                       text.includes("mostrar");
-            });
+    while (!window.STOP_CLEANER) {
+        const root = document.querySelector('main') || document;
+        const articles = Array.from(root.querySelectorAll('article')).filter(
+            a => a.dataset.cleanerDone !== 'true' && a.querySelector('button[aria-label="More"]')
+        );
 
-        for (const btn of expandButtons) {
-            if (btn.offsetParent !== null) {
-                console.log("🔘 [X.com Cleaner] Clicking expand/retry button...");
-                btn.click();
-                await sleep(1000, 1500);
-            }
-        }
-
-        // Multi-step smooth scroll sequence down
-        for (let step = 0; step < 3; step++) {
-            window.scrollBy({ top: 750, behavior: 'smooth' });
-            window.dispatchEvent(new Event('scroll'));
-            await sleep(400, 600);
-        }
-
-        await sleep(2000, 3000);
-    }
-
-    while (true) {
-        if (window.STOP_CLEANER) {
-            console.log("🛑 [X.com Cleaner] Stopped by user command.");
-            break;
-        }
-
-        // Query all tweet articles on screen
-        const articles = Array.from(document.querySelectorAll('article[data-testid="tweet"]'));
-        let targetCaret = null;
+        let action = null;
 
         for (const article of articles) {
-            const caret = article.querySelector('[data-testid="caret"]');
-            if (!caret || caret.getAttribute('data-processed') === 'true') continue;
+            // Find the main post author link (/handle)
+            const profileLinks = Array.from(article.querySelectorAll('a[href^="/"]'))
+                .map(a => (a.getAttribute('href') || '').toLowerCase())
+                .filter(href => /^\/[a-z0-9_]+$/.test(href));
 
-            // Author check via tweet header
-            if (myHandle) {
-                const authorHeader = article.querySelector('[data-testid="User-Name"]');
-                const authorText = (authorHeader?.innerText || '').toLowerCase();
-                
-                // If author header does not contain your handle, it's someone else's post!
-                if (authorHeader && !authorText.includes(`@${myHandle}`)) {
-                    caret.setAttribute('data-processed', 'true');
-                    continue;
+            const authorHref = profileLinks[0] || '';
+            const isMine = authorHref === `/${myHandle}` || (article.innerText || '').toLowerCase().includes(`@${myHandle}`);
+
+            if (isMine) {
+                const moreBtn = article.querySelector('button[aria-label="More"]');
+                if (moreBtn) {
+                    action = { type: 'delete', el: moreBtn, article };
+                    break;
+                }
+            } else if (DELETE_REPOSTS) {
+                const unrepostBtn = article.querySelector('button[aria-label*="Reposted" i], button[aria-label*="Undo repost" i]');
+                if (unrepostBtn) {
+                    action = { type: 'unrepost', el: unrepostBtn, article };
+                    break;
                 }
             }
 
-            targetCaret = caret;
-            break;
+            article.dataset.cleanerDone = 'true';
         }
 
-        // Fallback: check any visible caret
-        if (!targetCaret) {
-            const allCarets = Array.from(document.querySelectorAll('[data-testid="caret"]'))
-                .filter(c => c.getAttribute('data-processed') !== 'true' && c.offsetParent !== null);
-            if (allCarets.length > 0) {
-                targetCaret = allCarets[0];
-            }
-        }
-
-        if (!targetCaret) {
+        if (!action) {
             emptyScans++;
-            console.log(`⏳ [X.com Cleaner] Scrolling to fetch more ${contentType}s... (${emptyScans}/${MAX_EMPTY_SCANS})`);
-            await advanceFeed();
+            console.log(`⏳ [X.com Cleaner] Scrolling... (${emptyScans}/${MAX_EMPTY_SCANS})`);
+            await dismissOpenMenu();
+
+            const expandBtns = Array.from(root.querySelectorAll('button')).filter(b => {
+                const t = (b.innerText || '').trim().toLowerCase();
+                return t === 'show more' || t.includes('show additional') || t.includes('show replies') || t === 'retry';
+            });
+            for (const btn of expandBtns) {
+                if (btn.offsetParent !== null) {
+                    btn.click();
+                    await sleep(900, 1400);
+                }
+            }
+
+            for (let i = 0; i < 3; i++) {
+                window.scrollBy({ top: 750, behavior: 'smooth' });
+                await sleep(400, 600);
+            }
+            await sleep(1800, 2600);
 
             if (emptyScans >= MAX_EMPTY_SCANS) {
-                console.log(`🎉 [X.com Cleaner] All done! No more ${contentType}s found.`);
-                console.log(`📊 Total ${contentType}s deleted this session: ${totalDeleted}`);
+                console.log(`🎉 [X.com Cleaner] Done. Total removed: ${totalDeleted}`);
                 break;
             }
             continue;
         }
 
-        // Reset empty scan counter
         emptyScans = 0;
-
         try {
-            targetCaret.setAttribute('data-processed', 'true');
-            targetCaret.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            await sleep(400, 700);
+            action.article.scrollIntoView({ behavior: 'instant', block: 'center' });
+            await sleep(300, 500);
+            action.el.click();
 
-            // 1. Open the 3-dots menu
-            targetCaret.click();
-            await sleep(800, 1200);
-
-            // 2. Locate "Delete" in menu items
-            const menuItems = Array.from(document.querySelectorAll('[role="menuitem"]'));
-            const deleteOption = menuItems.find(item => {
-                const text = (item.innerText || '').toLowerCase();
-                return text.includes("delete") || 
-                       text.includes("eliminar") || 
-                       text.includes("supprimer") || 
-                       text.includes("löschen") || 
-                       text.includes("excluir");
-            });
-
-            if (deleteOption) {
-                deleteOption.click();
-                await sleep(700, 1100);
-
-                // 3. Confirm deletion in X's confirmation sheet
-                const confirmBtn = document.querySelector('[data-testid="confirmationSheetConfirm"]');
-                if (confirmBtn) {
-                    confirmBtn.click();
+            if (action.type === 'unrepost') {
+                const undoBtn = await waitFor(() =>
+                    Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="dialog"] button')).find(el => {
+                        const t = (el.innerText || '').trim().toLowerCase();
+                        return t.includes('undo repost');
+                    })
+                );
+                if (undoBtn) {
+                    undoBtn.click();
+                    action.article.dataset.cleanerDone = 'true';
                     totalDeleted++;
-                    console.log(`🗑️ [X.com Cleaner] Deleted ${contentType} #${totalDeleted}`);
-
-                    // Randomized human cooldown (2.5s - 4.2s)
-                    await sleep(2500, 4200);
-
-                    // Safety breather every 15 deletions
-                    if (totalDeleted % 15 === 0) {
-                        console.log("☕ [X.com Cleaner] Taking a 12s safety breather to keep account safe...");
-                        await sleep(10000, 14000);
-                    }
+                    console.log(`🔁 [X.com Cleaner] Un-reposted #${totalDeleted}`);
                 } else {
-                    await dismissOpenMenu();
+                    action.article.dataset.cleanerDone = 'true';
+                    totalDeleted++;
+                    console.log(`🔁 [X.com Cleaner] Un-reposted (direct toggle) #${totalDeleted}`);
                 }
             } else {
-                // Not a deletable tweet (repost or third party), close menu cleanly
-                await dismissOpenMenu();
-                await sleep(300, 500);
+                const deleteOption = await waitFor(() =>
+                    Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="menu"] [role="button"]')).find(el => {
+                        const t = (el.innerText || '').trim().toLowerCase();
+                        return t === 'delete' || t.includes('delete') || t.includes('eliminar') || t.includes('supprimer');
+                    })
+                );
+
+                if (!deleteOption) {
+                    console.warn('⚠️ [X.com Cleaner] No Delete option in menu; skipping.', {
+                        menuTexts: Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button')).map(e => e.innerText.trim())
+                    });
+                    action.article.dataset.cleanerDone = 'true';
+                    await dismissOpenMenu();
+                    continue;
+                }
+
+                deleteOption.click();
+                const confirmBtn = await waitFor(() =>
+                    Array.from(document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button, [data-testid="confirmationSheetConfirm"]')).find(
+                        b => (b.innerText || '').trim().toLowerCase() === 'delete'
+                    )
+                );
+
+                if (confirmBtn) {
+                    confirmBtn.click();
+                    action.article.dataset.cleanerDone = 'true';
+                    totalDeleted++;
+                    console.log(`🗑️ [X.com Cleaner] Deleted ${singular} #${totalDeleted}`);
+                } else {
+                    console.warn('⚠️ [X.com Cleaner] Confirm button not found.');
+                    action.article.dataset.cleanerDone = 'true';
+                    await dismissOpenMenu();
+                }
+            }
+
+            await sleep(2500, 4000);
+            if (totalDeleted > 0 && totalDeleted % 15 === 0) {
+                console.log('☕ [X.com Cleaner] 12s safety breather...');
+                await sleep(10000, 14000);
             }
         } catch (err) {
-            console.warn("⚠️ [X.com Cleaner] Error processing item:", err);
+            console.warn('⚠️ [X.com Cleaner] Error:', err);
             await dismissOpenMenu();
-            await sleep(1000, 2000);
+            await sleep(1000, 1800);
         }
     }
 })();

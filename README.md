@@ -1,23 +1,24 @@
-# 🐦 X.com (Twitter) Posts & Replies Auto-Cleaner
+# 🐦 X.com (Twitter) Posts, Replies & Reposts Auto-Cleaner
 
-> **100% Free & Open-Source. Safe, zero-install browser automation to mass-delete your past Posts, Quote Tweets, and Replies on X (Twitter) with anti-ban delays, rate-limit protection, and auto-reload handling.**
+> **100% Free & Open-Source. Safe, zero-install browser automation to mass-delete your past Posts, Quote Tweets, Replies, and Reposts on X (Twitter) with 429 rate-limit auto-backoff, anti-ban delays, and smart virtual-scroll nudging.**
 
 ---
 
 ## 📌 Why This Tool?
-- **Dual Mode (Posts & Replies)**: Works seamlessly on both your main **Posts** tab (`x.com/username`) and your **Replies** tab (`x.com/username/with_replies`). The script automatically detects the active tab and logs `Deleted post #X` or `Deleted reply #X`.
-- **100% Free Forever**: Unlike third-party SaaS tools that charge $10–$30/month or lock bulk deletion behind paywalls, this script runs completely in your own browser for free.
-- **No Third-Party Access**: You do not have to grant OAuth permissions, API keys, or password access to any external service.
-- **Solves the "X 20-Tweet Freeze"**: X (Twitter) intentionally freezes infinite scrolling after deleting ~20 tweets in a single session. This tool handles timeline resets and offers an automated reload loop.
+- **Tri-Mode (Posts, Replies & Reposts)**: Works on your **Posts** (`x.com/username`), **Replies** (`x.com/username/with_replies`), and **Reposts** (`x.com/username/reposts`) tabs automatically.
+- **New X Tailwind DOM Ready**: Targets `article`, `button[aria-label="More"]`, and `aria-pressed` / `Reposted` selectors without breaking on X's newer frontend without `data-testid`s.
+- **100% Free Forever**: Runs completely in your own browser for free—no OAuth, API keys, or external services.
+- **Solves Scroll Stalls**: Nudges scroll position to re-trigger X's IntersectionObserver when older posts/replies stall loading.
 
 ---
 
 ## 🛡️ Anti-Ban & Rate-Limit Protection
 
 X has strict automated spam filters. To keep your account safe, this tool is built with:
-* **Smart Author Filtering**: Targets only your own posts, quote tweets, and replies while safely skipping third-party parent tweets in threads.
-* **Human-like Jitter**: Adds randomized delays (2.5s – 4.2s) between each deletion to eliminate robotic patterns.
-* **Safety Breathers**: Automatically takes a 12-second resting pause every 15 deletions to stay below X's rate limits.
+* **Smart Author & Repost Filtering**: Targets only your own posts, quote tweets, and replies (or un-reposts on `/reposts` and `DELETE_REPOSTS = true`), while skipping third-party parent tweets in threads.
+* **Human-like Jitter**: Adds randomized delays (4.0s – 6.5s) between each action to eliminate robotic patterns.
+* **Automatic 429 Rate-Limit Backoff**: Hooks `window.fetch` to detect HTTP `429` on `deleteTweetMutation` / `DeleteRetweet`, skips marking failed items as done, and pauses automatically (2m → 5m → 15m or `x-rate-limit-reset`).
+* **Safety Breathers**: Automatically takes a 30-second resting pause every 15 deletions.
 * **Reliable Menu Dismissal**: Uses `Escape` key events to close popups without breaking page layout.
 
 ---
@@ -28,6 +29,7 @@ X has strict automated spam filters. To keep your account safe, this tool is bui
 1. Open a **new browser window** and navigate to your target tab:
    - **To delete Posts & Quote Tweets**: `https://x.com/YOUR_USERNAME`
    - **To delete Replies**: `https://x.com/YOUR_USERNAME/with_replies`
+   - **To remove Reposts**: `https://x.com/YOUR_USERNAME/reposts`
 
 ### Step 2: Open Developer Console
 1. Press **`F12`** (or **`Ctrl + Shift + J`** on Windows / **`Cmd + Option + J`** on Mac).

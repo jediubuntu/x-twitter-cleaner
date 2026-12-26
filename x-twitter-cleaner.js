@@ -1,21 +1,23 @@
 /**
- * X.com (Twitter) Posts & Replies Auto-Cleaner
+ * X.com (Twitter) Posts, Replies & Reposts Auto-Cleaner
  * 
  * Works seamlessly on:
  * - Posts Tab:   https://x.com/YOUR_USERNAME
  * - Replies Tab: https://x.com/YOUR_USERNAME/with_replies
+ * - Reposts Tab: https://x.com/YOUR_USERNAME/reposts
  * 
  * Author: Janardan Singh (@jediubuntu)
  * License: Apache License 2.0 (Free to use with author attribution)
  * 
  * Features:
- * - Dual Mode: Automatically detects whether you are on the Posts or Replies tab
- *   and prints "Deleted post #X" or "Deleted reply #X" accordingly.
- * - Accurate Author Identification: Inspects [data-testid="User-Name"] so your own
- *   posts, quote tweets, and replies are targeted while skipping others' parent tweets.
- * - Smooth Non-Destructive Scrolling: Patiently scrolls down to let X's virtual feed load.
- * - No Abrupt Reloads: Never triggers a page reload that wipes your console session.
- * - Anti-Flag Protection: Human jitter delays (2.5s - 4.2s) + 12s breather every 15 deletions.
+ * - Tri-Mode: Automatically detects Posts, Replies (/with_replies), or Reposts (/reposts)
+ *   and deletes your posts/replies or un-reposts accordingly.
+ * - New X Tailwind DOM + Legacy Fallback: Targets article + button[aria-label="More"] /
+ *   [aria-label*="Reposted"] / [data-testid="unretweet"] without relying on removed testids.
+ * - 429 Auto-Backoff: Hooks window.fetch to pause (2m -> 5m -> 15m or x-rate-limit-reset)
+ *   without marking rate-limited tweets as done.
+ * - Smart Virtual-Scroll Nudge: Scrolls to bottom and nudges up when scrollHeight stalls.
+ * - Anti-Flag Protection: Human jitter delays (4.0s - 6.5s) + 30s breather every 15 actions.
  * - Safe manual stop via: window.STOP_CLEANER = true;
  */
 
@@ -27,9 +29,11 @@
         return;
     }
 
-    const isRepliesTab = window.location.pathname.toLowerCase().includes('/with_replies');
-    const label = isRepliesTab ? 'replies' : 'posts';
-    const singular = isRepliesTab ? 'reply' : 'post';
+    const pathLower = window.location.pathname.toLowerCase();
+    const isRepliesTab = pathLower.includes('/with_replies');
+    const isRepostsTab = pathLower.includes('/reposts');
+    const label = isRepostsTab ? 'reposts' : (isRepliesTab ? 'replies' : 'posts');
+    const singular = isRepostsTab ? 'repost' : (isRepliesTab ? 'reply' : 'post');
     window.STOP_CLEANER = false;
 
     if (!window.__xCleanerFetchHooked) {
@@ -40,7 +44,13 @@
         window.fetch = async function (...args) {
             const res = await origFetch.apply(this, args);
             const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
-            if (url.includes('deleteTweetMutation') || url.includes('DeleteTweet') || url.includes('DeleteRetweet')) {
+            if (
+                url.includes('deleteTweetMutation') ||
+                url.includes('DeleteTweet') ||
+                url.includes('DeleteRetweet') ||
+                url.includes('deleteRetweet') ||
+                url.includes('Unretweet')
+            ) {
                 window.__xCleanerLastDeleteStatus = res.status;
                 if (res.status === 429) {
                     const resetSec = Number(res.headers.get('x-rate-limit-reset'));
@@ -78,17 +88,35 @@
     let lastScrollHeight = 0;
     const MAX_EMPTY_SCANS = 20;
 
+    const findUnrepostBtn = (article) =>
+        article.querySelector(
+            'button[aria-label*="Reposted" i], ' +
+            'button[aria-label*="Undo repost" i], ' +
+            'button[aria-pressed="true"][aria-label*="repost" i], ' +
+            '[data-testid="unretweet"]'
+        );
+
     console.log(`🛡️ [X.com Cleaner] Starting for @${myHandle} (${label})...`);
 
     while (!window.STOP_CLEANER) {
         const root = document.querySelector('main') || document;
         const articles = Array.from(root.querySelectorAll('article')).filter(
-            a => a.dataset.cleanerDone !== 'true' && a.querySelector('button[aria-label="More"]')
+            a => a.dataset.cleanerDone !== 'true' && (a.querySelector('button[aria-label="More"]') || findUnrepostBtn(a))
         );
 
         let action = null;
 
         for (const article of articles) {
+            if (isRepostsTab) {
+                const unrepostBtn = findUnrepostBtn(article);
+                if (unrepostBtn) {
+                    action = { type: 'unrepost', el: unrepostBtn, article };
+                    break;
+                }
+                article.dataset.cleanerDone = 'true';
+                continue;
+            }
+
             const profileLinks = Array.from(article.querySelectorAll('a[href^="/"]'))
                 .map(a => (a.getAttribute('href') || '').toLowerCase())
                 .filter(href => /^\/[a-z0-9_]+$/.test(href));
@@ -103,7 +131,7 @@
                     break;
                 }
             } else if (DELETE_REPOSTS) {
-                const unrepostBtn = article.querySelector('button[aria-label*="Reposted" i], button[aria-label*="Undo repost" i]');
+                const unrepostBtn = findUnrepostBtn(article);
                 if (unrepostBtn) {
                     action = { type: 'unrepost', el: unrepostBtn, article };
                     break;
@@ -159,8 +187,8 @@
 
             if (action.type === 'unrepost') {
                 const undoBtn = await waitFor(() =>
-                    Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="dialog"] button')).find(el =>
-                        (el.innerText || '').trim().toLowerCase().includes('undo repost')
+                    Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="dialog"] button, [data-testid="unretweetConfirm"]')).find(el =>
+                        (el.innerText || '').trim().toLowerCase().includes('undo repost') || el.getAttribute('data-testid') === 'unretweetConfirm'
                     )
                 );
                 if (undoBtn) undoBtn.click();
